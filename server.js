@@ -15,9 +15,49 @@ if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 10) {
 
 const publicDir = path.join(__dirname, "public");
 
+// On Railway, set REPORTS_FILE=/data/reports.json
+// Locally, reports are saved in the project's data folder.
+const REPORTS_FILE =
+  process.env.REPORTS_FILE ||
+  path.join(__dirname, "data", "reports.json");
+
 const sessions = new Map();
-const reports = [];
 const clients = new Set();
+
+function loadReports() {
+  try {
+    if (!fs.existsSync(REPORTS_FILE)) return [];
+
+    const data = JSON.parse(fs.readFileSync(REPORTS_FILE, "utf8"));
+    return Array.isArray(data) ? data : [];
+  } catch (error) {
+    console.error("Could not load reports:", error);
+    return [];
+  }
+}
+
+const reports = loadReports();
+
+function saveReports() {
+  try {
+    fs.mkdirSync(path.dirname(REPORTS_FILE), { recursive: true });
+
+    const tempFile = REPORTS_FILE + ".tmp";
+
+    fs.writeFileSync(
+      tempFile,
+      JSON.stringify(reports, null, 2),
+      "utf8"
+    );
+
+    fs.renameSync(tempFile, REPORTS_FILE);
+
+    return true;
+  } catch (error) {
+    console.error("Could not save reports:", error);
+    return false;
+  }
+}
 
 function sendJSON(res, status, data) {
   res.writeHead(status, {
@@ -51,17 +91,25 @@ function isAdmin(req) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let body = "";
+    let finished = false;
 
     req.on("data", (chunk) => {
+      if (finished) return;
+
       body += chunk;
 
       if (body.length > 10000) {
+        finished = true;
         reject(new Error("Request too large"));
         req.destroy();
       }
     });
 
     req.on("end", () => {
+      if (finished) return;
+
+      finished = true;
+
       try {
         resolve(JSON.parse(body || "{}"));
       } catch {
@@ -69,7 +117,12 @@ function readBody(req) {
       }
     });
 
-    req.on("error", reject);
+    req.on("error", (error) => {
+      if (!finished) {
+        finished = true;
+        reject(error);
+      }
+    });
   });
 }
 
@@ -91,14 +144,18 @@ function serveFile(res, filename) {
   });
 }
 
-function broadcast(report) {
+function broadcast(eventName, data) {
   const message =
-    "event: report\n" +
-    "data: " + JSON.stringify(report) +
+    "event: " + eventName + "\n" +
+    "data: " + JSON.stringify(data) +
     "\n\n";
 
   for (const client of clients) {
-    client.write(message);
+    try {
+      client.write(message);
+    } catch (error) {
+      clients.delete(client);
+    }
   }
 }
 
@@ -167,7 +224,7 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // ADMIN: PREVIOUS REPORTS
+  // ADMIN: GET PREVIOUS REPORTS
   if (req.method === "GET" && pathname === "/api/admin/reports") {
     if (!isAdmin(req)) {
       return sendJSON(res, 401, {
@@ -176,6 +233,32 @@ const server = http.createServer(async (req, res) => {
     }
 
     return sendJSON(res, 200, reports);
+  }
+
+  // ADMIN: DELETE ALL REPORTS
+  if (req.method === "DELETE" && pathname === "/api/admin/reports") {
+    if (!isAdmin(req)) {
+      return sendJSON(res, 401, {
+        error: "Unauthorized"
+      });
+    }
+
+    reports.length = 0;
+
+    if (!saveReports()) {
+      return sendJSON(res, 500, {
+        error: "Could not delete reports from storage."
+      });
+    }
+
+    broadcast("clear", {
+      success: true
+    });
+
+    return sendJSON(res, 200, {
+      success: true,
+      message: "All reports permanently cleared."
+    });
   }
 
   // ADMIN: LIVE REPORTS
@@ -187,15 +270,23 @@ const server = http.createServer(async (req, res) => {
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      "Connection": "keep-alive"
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "X-Accel-Buffering": "no"
     });
 
     res.write(": connected\n\n");
 
     clients.add(res);
 
+    const heartbeat = setInterval(() => {
+      if (!res.destroyed) {
+        res.write(": heartbeat\n\n");
+      }
+    }, 25000);
+
     req.on("close", () => {
+      clearInterval(heartbeat);
       clients.delete(res);
     });
 
@@ -206,7 +297,6 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && pathname === "/api/report") {
     try {
       const body = await readBody(req);
-
       const gps = body.gps;
 
       if (!gps) {
@@ -243,8 +333,9 @@ const server = http.createServer(async (req, res) => {
           longitude,
           accuracy: Math.round(accuracy)
         },
-        userAgent: String(req.headers["user-agent"] || "Unavailable")
-          .slice(0, 500)
+        userAgent: String(
+          req.headers["user-agent"] || "Unavailable"
+        ).slice(0, 500)
       };
 
       reports.unshift(report);
@@ -253,13 +344,24 @@ const server = http.createServer(async (req, res) => {
         reports.pop();
       }
 
-      broadcast(report);
+      if (!saveReports()) {
+        reports.shift();
+
+        return sendJSON(res, 500, {
+          error: "Could not save the visitor report."
+        });
+      }
+
+      broadcast("report", report);
 
       return sendJSON(res, 200, {
         success: true,
         message: "GPS report received."
       });
-    } catch {
+
+    } catch (error) {
+      console.error("Report error:", error);
+
       return sendJSON(res, 400, {
         error: "Unable to process GPS report."
       });
@@ -272,6 +374,8 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log("Server running!");
+  console.log("Reports loaded:", reports.length);
+  console.log("Storage:", REPORTS_FILE);
   console.log(`Visitor: http://localhost:${PORT}/`);
   console.log(`Admin: http://localhost:${PORT}${ADMIN_PATH}`);
 });
