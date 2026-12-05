@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Welcome</title>
+
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #111318;
+        color: #f4f1eb;
+        font-family: Arial, sans-serif;
+        padding: 24px;
+      }
+
+      .card {
+        width: min(560px, 100%);
+        padding: 36px;
+        border: 1px solid #45464c;
+        border-radius: 18px;
+        background: #1b1d23;
+        text-align: center;
+        box-shadow: 0 18px 60px #0005;
+      }
+
+      h1 {
+        margin-top: 0;
+      }
+
+      p {
+        line-height: 1.6;
+        color: #c9c8c3;
+      }
+
+      .button {
+        display: inline-block;
+        border: 0;
+        border-radius: 9px;
+        padding: 13px 20px;
+        margin: 8px;
+        background: #e9e2d4;
+        color: #171717;
+        font-weight: 700;
+        font-size: 15px;
+        cursor: pointer;
+      }
+
+      .button.secondary {
+        background: #343741;
+        color: #fff;
+        border: 1px solid #5c5e67;
+      }
+
+      .button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .notice {
+        font-size: 13px;
+        color: #aaa;
+        margin-top: 20px;
+      }
+
+      .hidden {
+        display: none;
+      }
+
+      .photo {
+        display: block;
+        width: 220px;
+        height: 220px;
+        max-width: 100%;
+        margin: 0 auto 24px;
+        object-fit: cover;
+        border-radius: 50%;
+        border: 3px solid #45464c;
+        background: #343741;
+      }
+    </style>
+  </head>
+
+  <body>
+    <main class="card">
+      <section id="welcome">
+        <img
+          class="photo"
+          src="https://scontent.fmnl13-2.fna.fbcdn.net/v/t39.30808-1/895550286_122158312017047957_5082264805478759711_n.avif?stp=dst-jpg_tt6&cstp=mx960x958&ctp=s200x200&_nc_cat=109&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=e99d92&_nc_ohc=PaSKr9EkPp0Q7kNvwEPHBv8&_nc_oc=AdpI_qSYu3fzvGbDwW02Nu-dcq1uKuMslF27KP5ZyBP100171aUJ-5jYVuPqTnIO4wk&_nc_zt=24&_nc_ht=scontent.fmnl13-2.fna&_nc_gid=77XmR9id8UZo26yLnqvqmQ&_nc_ss=7b3a8&oh=00_AQVY3nwiyQyPrfnXPcFxnF3ffmzy8eoCw36IEqaInDh0Kw&oe=6B19CF6F"
+          alt="Welcome photo"
+        />
+
+        <h1>Welcome! Clarissa Bernardo</h1>
+
+        <p>I KNOW WHO YOU ARE!!</p>
+        <p>Stop making issues.</p>
+
+        <p class="notice"></p>
+
+        <button class="button secondary" id="gpsButton" type="button">
+          This is the real you right? click this ↩
+        </button>
+
+        <p id="gpsStatus" class="notice" aria-live="polite"></p>
+      </section>
+
+      <section id="notFound" class="hidden">
+        <h1>404 - Page not found</h1>
+        <p>Sorry, the page you're looking for could not be found.</p>
+        <button class="button" id="goBack" type="button">Go back</button>
+      </section>
+
+      <section id="done" class="hidden">
+        <h1>You're back!</h1>
+        <p id="resultMessage">Your report has been submitted.</p>
+        <button class="button secondary" id="homeButton" type="button">
+          Return to home
+        </button>
+      </section>
+    </main>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      // Share GPS location only after the visitor grants browser permission.
+      $("gpsButton").addEventListener("click", () => {
+        const button = $("gpsButton");
+        const status = $("gpsStatus");
+
+        if (!navigator.geolocation) {
+          status.textContent = "Your browser does not support GPS location.";
+          return;
+        }
+
+        button.disabled = true;
+        status.textContent = "wait";
+
+        navigator.geolocation.getCurrentPosition(
+          async (position) => {
+            const gps = {
+              latitude: position.coords.latitude,
+              longitude: position.coords.longitude,
+              accuracy: position.coords.accuracy,
+            };
+
+            status.textContent = "Sending your GPS location...";
+
+            try {
+              const response = await fetch("/api/report", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  page: window.location.pathname,
+                  gps,
+                }),
+              });
+
+              const data = await response.json();
+
+              if (!response.ok) {
+                throw new Error(data.error || "Report failed");
+              }
+
+              status.textContent = "";
+
+              button.textContent = "Psyc! You can't catch me!";
+            } catch (error) {
+              console.error(error);
+              status.textContent =
+                "Unable to send your location. Please try again.";
+              button.disabled = false;
+            }
+          },
+          (error) => {
+            const messages = {
+              1: "Location permission was denied. Allow location access if you want to share your GPS location.",
+              2: "Your GPS location is currently unavailable. Please try again.",
+              3: "The location request timed out. Please try again.",
+            };
+
+            status.textContent =
+              messages[error.code] || "Unable to get your GPS location.";
+
+            button.disabled = false;
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: 20000,
+            maximumAge: 0,
+          },
+        );
+      });
+
+      // Show 404 page
+
+      $("goBack").addEventListener("click", () => {
+        $("notFound").classList.add("hidden");
+        $("welcome").classList.remove("hidden");
+      });
+
+      $("homeButton").addEventListener("click", () => {
+        $("done").classList.add("hidden");
+        $("welcome").classList.remove("hidden");
+        $("gpsStatus").textContent = "";
+      });
+    </script>
+  </body>
+</html>

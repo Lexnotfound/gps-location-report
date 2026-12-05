@@ -1,0 +1,13 @@
+
+{
+  "name": "gps-location-report",
+  "version": "1.0.0",
+  "description": "Consent-based GPS location reporting",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Admin Alerts</title>
+
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: #171819;
+        color: #eee;
+        font-family: Arial, sans-serif;
+        min-height: 100vh;
+      }
+
+      .topbar {
+        min-height: 88px;
+        padding: 16px 22px;
+        border-bottom: 1px solid #555;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #0e0f12;
+      }
+
+      .brand {
+        font-weight: 700;
+        font-size: 19px;
+      }
+
+      .actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      button {
+        border: 1px solid #777;
+        border-radius: 12px;
+        background: transparent;
+        color: #ddd;
+        padding: 13px 20px;
+        font-size: 16px;
+        cursor: pointer;
+      }
+
+      button:hover {
+        background: #292b30;
+      }
+
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .main {
+        width: min(760px, calc(100% - 32px));
+        margin: 52px auto;
+      }
+
+      .main h1 {
+        font-size: 28px;
+        margin: 0 0 28px;
+      }
+
+      .status {
+        color: #bdbdbd;
+        margin-bottom: 24px;
+        min-height: 20px;
+      }
+
+      .report {
+        background: #24262b;
+        border: 1px solid #444;
+        border-radius: 12px;
+        padding: 20px;
+        margin: 14px 0;
+        overflow-wrap: anywhere;
+      }
+
+      .report h3 {
+        margin: 0 0 12px;
+      }
+
+      .report p {
+        margin: 7px 0;
+        color: #ccc;
+        line-height: 1.45;
+      }
+
+      .report a {
+        display: inline-block;
+        margin-top: 12px;
+        color: #a9c9ff;
+        text-decoration: none;
+      }
+
+      .report a:hover {
+        text-decoration: underline;
+      }
+
+      .muted {
+        color: #aaa;
+      }
+
+      .login-wrap {
+        min-height: calc(100vh - 88px);
+        display: grid;
+        place-items: center;
+        padding: 20px;
+      }
+
+      .login {
+        width: min(420px, 100%);
+        padding: 28px;
+        background: #202227;
+        border: 1px solid #444;
+        border-radius: 14px;
+      }
+
+      .login h1 {
+        margin-top: 0;
+      }
+
+      .login input {
+        width: 100%;
+        padding: 13px;
+        margin: 10px 0 16px;
+        border: 1px solid #666;
+        border-radius: 8px;
+        background: #111318;
+        color: white;
+        font-size: 16px;
+      }
+
+      .login button {
+        width: 100%;
+        background: #e9e2d4;
+        color: #171717;
+        font-weight: bold;
+      }
+
+      .hidden {
+        display: none;
+      }
+      .error {
+        color: #ff9c91;
+      }
+      .empty {
+        color: #aaa;
+      }
+    </style>
+  </head>
+
+  <body>
+    <header class="topbar">
+      <div class="brand">⚒ Admin Alerts</div>
+
+      <div class="actions hidden" id="topActions">
+        <button id="clearButton">Clear</button>
+        <button id="logoutButton">Logout</button>
+      </div>
+    </header>
+
+    <section class="login-wrap" id="loginView">
+      <form class="login" id="loginForm">
+        <h1>Admin Login</h1>
+        <p class="muted">Sign in to view visitor reports.</p>
+
+        <label for="password">Admin password</label>
+
+        <input
+          id="password"
+          type="password"
+          autocomplete="current-password"
+          required
+        />
+
+        <button type="submit" id="loginButton">Log in</button>
+
+        <p id="loginError" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <main class="main hidden" id="dashboard">
+      <h1>Visitor Reports</h1>
+
+      <div class="status" id="connectionStatus">Connecting...</div>
+
+      <div id="reports">
+        <p class="empty">No alerts yet. Waiting...</p>
+      </div>
+    </main>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      let eventSource = null;
+      const seen = new Set();
+
+      function showDashboard() {
+        $("loginView").classList.add("hidden");
+        $("dashboard").classList.remove("hidden");
+        $("topActions").classList.remove("hidden");
+
+        loadPreviousReports();
+        connectEvents();
+      }
+
+      // LOGIN
+      $("loginForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+
+        $("loginButton").disabled = true;
+        $("loginError").textContent = "";
+
+        try {
+          const response = await fetch("/api/admin/login", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            credentials: "same-origin",
+            body: JSON.stringify({
+              password: $("password").value,
+            }),
+          });
+
+          const data = await response.json();
+
+          if (!response.ok) {
+            throw new Error(data.error || "Login failed");
+          }
+
+          $("password").value = "";
+          showDashboard();
+        } catch (error) {
+          $("loginError").textContent = error.message;
+        } finally {
+          $("loginButton").disabled = false;
+        }
+      });
+
+      // LOAD REPORTS ALREADY RECEIVED
+      async function loadPreviousReports() {
+        try {
+          const response = await fetch("/api/admin/reports", {
+            credentials: "same-origin",
+          });
+
+          if (response.status === 401) {
+            $("connectionStatus").textContent = "Please log in again.";
+            return;
+          }
+
+          if (!response.ok) {
+            throw new Error("Could not load previous reports.");
+          }
+
+          const reports = await response.json();
+
+          reports.forEach(addReport);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+
+      // LIVE ALERTS
+      function connectEvents() {
+        if (eventSource) eventSource.close();
+
+        const adminPath = window.location.pathname.replace(/\/$/, "");
+
+        eventSource = new EventSource(adminPath + "/events");
+
+        $("connectionStatus").textContent = "Connecting to live alerts...";
+
+        eventSource.onopen = () => {
+          $("connectionStatus").textContent =
+            "Connected - waiting for visitor reports.";
+        };
+
+        eventSource.addEventListener("report", (event) => {
+          try {
+            addReport(JSON.parse(event.data));
+          } catch (error) {
+            console.error(error);
+          }
+        });
+
+        eventSource.onerror = () => {
+          $("connectionStatus").textContent =
+            "Connection interrupted. Reconnecting...";
+        };
+      }
+
+      // ADD REPORT
+      function addReport(report) {
+        if (!report || !report.id || seen.has(report.id)) return;
+
+        seen.add(report.id);
+
+        const empty = $("reports").querySelector(".empty");
+        if (empty) empty.remove();
+
+        const card = document.createElement("article");
+        card.className = "report";
+
+        const heading = document.createElement("h3");
+        heading.textContent = "📍 New Visitor Report";
+        card.appendChild(heading);
+
+        const date = new Date(report.time || report.timestamp);
+
+        const details = [
+          "Time: " +
+            (Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString()),
+
+          "Page: " + (report.page || "Not specified"),
+        ];
+
+        const gps = report.gps;
+
+        if (gps) {
+          details.push("GPS latitude: " + gps.latitude);
+
+          details.push("GPS longitude: " + gps.longitude);
+
+          details.push(
+            "GPS accuracy: approximately " +
+              Math.round(gps.accuracy) +
+              " meters",
+          );
+        } else {
+          details.push("GPS coordinates: Not shared");
+        }
+
+        details.push("Browser: " + (report.userAgent || "Unavailable"));
+
+        for (const line of details) {
+          const p = document.createElement("p");
+          p.textContent = line;
+          card.appendChild(p);
+        }
+
+        if (gps) {
+          const link = document.createElement("a");
+
+          link.href =
+            "https://www.google.com/maps?q=" +
+            encodeURIComponent(gps.latitude + "," + gps.longitude);
+
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "📍 Open GPS location in Google Maps";
+
+          card.appendChild(link);
+        }
+
+        $("reports").prepend(card);
+      }
+
+      // CLEAR DISPLAY
+      $("clearButton").addEventListener("click", () => {
+        $("reports").innerHTML =
+          '<p class="empty">No alerts displayed. Waiting for new reports...</p>';
+
+        seen.clear();
+      });
+
+      // LOGOUT
+      $("logoutButton").addEventListener("click", async () => {
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+
+        try {
+          await fetch("/api/admin/logout", {
+            method: "POST",
+            credentials: "same-origin",
+          });
+        } finally {
+          $("dashboard").classList.add("hidden");
+          $("topActions").classList.add("hidden");
+          $("loginView").classList.remove("hidden");
+          $("connectionStatus").textContent = "Logged out.";
+        }
+      });
+    </script>
+  </body>
+</html>
